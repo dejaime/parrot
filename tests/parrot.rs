@@ -212,3 +212,113 @@ fn test_parrot_rng_alias() {
     let mut rng_base: Parrot = rng;
     assert_eq!(rng_base.gen_range(0u64, 100u64), 80);
 }
+
+// 8. UNBIASED RANGES
+#[test]
+fn test_large_range_is_unbiased() {
+    // Ranges above 2^31 are the worst case for the 32-bit-sourced types.
+    let range: u32 = 3_000_000_000;
+    let boundary = ((1u64 << 32) % range as u64) as u32;
+
+    let mut rng = Parrot::new(7);
+    let draws = 4_000_000;
+    let (mut low, mut high) = (0u64, 0u64);
+    for _ in 0..draws {
+        let v: u32 = rng.gen_range(0, range);
+        assert!(v < range, "gen_range produced {v}, outside [0, {range})");
+        if v < boundary { low += 1 } else { high += 1 }
+    }
+
+    // The bands differ in width, so compare density rather than raw counts.
+    let low_density = low as f64 / boundary as f64;
+    let high_density = high as f64 / (range - boundary) as f64;
+    let ratio = low_density / high_density;
+    assert!(
+        (ratio - 1.0).abs() < 0.01,
+        "gen_range is biased: low/high per-value density ratio {ratio:.4}, expected ~1.0 \
+         (0.9.0 scored 1.999)"
+    );
+}
+
+#[test]
+fn test_range_bounds_are_respected_across_types() {
+    let mut rng = Parrot::new(31337);
+    for _ in 0..2000 {
+        let a: u8 = rng.gen_range(10, 250);
+        assert!((10..250).contains(&a));
+        let b: i8 = rng.gen_range(-128, 127);
+        assert!((-128..127).contains(&b));
+        let c: u16 = rng.gen_range(0, u16::MAX);
+        assert!(c < u16::MAX);
+        let d: i16 = rng.gen_range(i16::MIN, i16::MAX);
+        assert!((i16::MIN..i16::MAX).contains(&d));
+        let e: u32 = rng.gen_range(0, u32::MAX);
+        assert!(e < u32::MAX);
+        let f: i32 = rng.gen_range(i32::MIN, i32::MAX);
+        assert!((i32::MIN..i32::MAX).contains(&f));
+        let g: u64 = rng.gen_range(0, u64::MAX);
+        assert!(g < u64::MAX);
+        let h: i64 = rng.gen_range(i64::MIN, i64::MAX);
+        assert!((i64::MIN..i64::MAX).contains(&h));
+    }
+}
+
+// 9. gen_bool PROBABILITY VALIDATION
+#[test]
+#[should_panic(expected = "probability must be a number in [0.0, 1.0]")]
+fn test_gen_bool_rejects_nan() {
+    Parrot::new(1).gen_bool(f64::NAN);
+}
+
+#[test]
+#[should_panic(expected = "probability must be a number in [0.0, 1.0]")]
+fn test_gen_bool_rejects_out_of_range() {
+    Parrot::new(1).gen_bool(1.5);
+}
+
+#[test]
+fn test_gen_bool_accepts_the_endpoints() {
+    let mut rng = Parrot::new(1);
+    assert!(!rng.gen_bool(0.0), "p=0.0 must never fire");
+    assert!(rng.gen_bool(1.0), "p=1.0 must always fire");
+}
+
+// 10. GOLDEN MASTER FOR THE REJECTION PATH
+// A rejection first fires around draw 2,576 for a 1e6 u32 range, so these run
+// 10,000 draws to cross many of them.
+#[test]
+fn test_bounded_generation_golden_checksums() {
+    fn checksum(draws: usize, mut next: impl FnMut() -> u64) -> u64 {
+        let mut hash: u64 = 0;
+        for _ in 0..draws {
+            hash ^= next();
+            hash = hash.rotate_left(7).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        }
+        hash
+    }
+
+    // Mid-sized 32-bit range.
+    let mut rng = Parrot::new(42);
+    assert_eq!(
+        checksum(10_000, || rng.gen_range(0u32, 1_000_000u32) as u64),
+        10_225_985_657_181_591_153,
+        "gen_range(0u32, 1e6) sequence changed"
+    );
+
+    // Range above 2^31: ~30% of draws are rejected.
+    let mut rng = Parrot::new(42);
+    assert_eq!(
+        checksum(10_000, || rng.gen_range(0u32, 3_000_000_000u32) as u64),
+        12_457_952_078_745_978_574,
+        "gen_range(0u32, 3e9) sequence changed"
+    );
+
+    // Signed, covering the wrapping_add offset path.
+    let mut rng = Parrot::new(42);
+    assert_eq!(
+        checksum(10_000, || rng.gen_range(-30_000i16, 30_000i16) as u16
+            as u64),
+        5_266_651_960_903_790_964,
+        "gen_range(-30000i16, 30000i16) sequence changed"
+    );
+}

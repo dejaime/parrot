@@ -10,4 +10,4 @@ pub use crate::hash::hash;
 pub use crate::bevy_ext::ParrotBevyExt;
 
 #[cfg(feature = "rand-support")]
-pub use rand_core::{RngCore, SeedableRng};
+pub use rand_core::{Rng, SeedableRng};

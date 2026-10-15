@@ -1,5 +1,6 @@
 use crate::Parrot;
 use crate::hash::fnv1a_64;
+use core::f64::consts::FRAC_1_SQRT_2;
 
 /// A deterministic Perlin noise generator.
 ///
@@ -26,6 +27,7 @@ use crate::hash::fnv1a_64;
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde-support", derive(serde::Deserialize))]
 #[cfg_attr(feature = "serde-support", serde(from = "PerlinSeed"))] // Use a specific proxy
+#[cfg_attr(feature = "bevy-support", derive(bevy::prelude::Resource))]
 pub struct Perlin {
     // 512 is too big for implicit copy.
     // 512 bytes is small enough for stack/embedded usage.
@@ -88,6 +90,12 @@ impl Perlin {
         Self::new(hash)
     }
 
+    /// Returns the seed this generator was built from.
+    #[inline]
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
     #[inline(always)]
     fn fade(t: f64) -> f64 {
         t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
@@ -98,12 +106,25 @@ impl Perlin {
         a + t * (b - a)
     }
 
+    // The eight 2D gradients, as unit vectors at 45-degree increments.
+    const GRAD2: [[f64; 2]; 8] = [
+        [1.0, 0.0],
+        [-1.0, 0.0],
+        [0.0, 1.0],
+        [0.0, -1.0],
+        [FRAC_1_SQRT_2, FRAC_1_SQRT_2],
+        [-FRAC_1_SQRT_2, FRAC_1_SQRT_2],
+        [FRAC_1_SQRT_2, -FRAC_1_SQRT_2],
+        [-FRAC_1_SQRT_2, -FRAC_1_SQRT_2],
+    ];
+
+    // Unit gradients bound the 2D field to `sqrt(2)/2`; scale back to [-1, 1].
+    const NORM_2D: f64 = core::f64::consts::SQRT_2;
+
     #[inline(always)]
     fn grad(hash: u8, x: f64, y: f64) -> f64 {
-        // Standard "Improved Perlin" gradient calculation.
-        // Bitwise logic replaces the slow branching if/else chains.
-        // This is `grad3` with z pinned to 0.0 — the 2D case of the same table.
-        Self::grad3(hash, x, y, 0.0)
+        let g = Self::GRAD2[(hash & 7) as usize];
+        g[0] * x + g[1] * y
     }
 
     #[inline(always)]
@@ -123,14 +144,33 @@ impl Perlin {
         (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
     }
 
-    // Your custom floor logic (kept as requested)
+    // Portable `f64::floor`, which is std-only.
+    #[inline(always)]
     fn floor(x: f64) -> f64 {
+        // Already integral past 2^52, and returning early keeps `x as i64` out
+        // of its saturating range.
+        const INTEGRAL_ABOVE: f64 = 4_503_599_627_370_496.0; // 2^52
+        if !(x > -INTEGRAL_ABOVE && x < INTEGRAL_ABOVE) {
+            return x;
+        }
+
         let i = x as i64;
         if x < 0.0 && x != i as f64 {
             (i - 1) as f64
         } else {
             i as f64
         }
+    }
+
+    // Splits a coordinate into lattice cell and fractional offset. Non-finite
+    // inputs collapse to the origin rather than propagating `NaN` through lerps.
+    #[inline(always)]
+    fn split(v: f64) -> (i64, f64) {
+        if !v.is_finite() {
+            return (0, 0.0);
+        }
+        let floor = Self::floor(v);
+        (floor as i64, v - floor)
     }
 
     // Note: &self is now immutable. This is thread-safe and much faster to use.
@@ -150,15 +190,13 @@ impl Perlin {
     /// let value = perlin.noise2d(10.5, -3.2);
     /// ```
     pub fn noise2d(&self, x: f64, y: f64) -> f64 {
-        let x_floor = Self::floor(x);
-        let y_floor = Self::floor(y);
+        let (x_cell, x_frac) = Self::split(x);
+        let (y_cell, y_frac) = Self::split(y);
 
-        // Mask with 255 to stay within the permutation table bounds
-        let x_int = (x_floor as i32) & 255;
-        let y_int = (y_floor as i32) & 255;
-
-        let x_frac = x - x_floor;
-        let y_frac = y - y_floor;
+        // Reduce to the 256-entry period. `rem_euclid` rather than a cast and
+        // mask, because float-to-int casts saturate in Rust.
+        let x_int = x_cell.rem_euclid(256) as usize;
+        let y_int = y_cell.rem_euclid(256) as usize;
 
         let u = Self::fade(x_frac);
         let v = Self::fade(y_frac);
@@ -169,25 +207,26 @@ impl Perlin {
         let p = &self.perm;
 
         // Note: The logic here relies on p being size 512, so adding (y_int + 1) never overflows.
-        let aa = p[p[x_int as usize] as usize + y_int as usize];
-        let ab = p[p[x_int as usize] as usize + y_int as usize + 1];
-        let ba = p[p[x_int as usize + 1] as usize + y_int as usize];
-        let bb = p[p[x_int as usize + 1] as usize + y_int as usize + 1];
+        let aa = p[p[x_int] as usize + y_int];
+        let ab = p[p[x_int] as usize + y_int + 1];
+        let ba = p[p[x_int + 1] as usize + y_int];
+        let bb = p[p[x_int + 1] as usize + y_int + 1];
 
         // Interpolate between the 4 corners
-        Self::lerp(
-            v,
-            Self::lerp(
-                u,
-                Self::grad(aa, x_frac, y_frac),
-                Self::grad(ba, x_frac - 1.0, y_frac),
-            ),
-            Self::lerp(
-                u,
-                Self::grad(ab, x_frac, y_frac - 1.0),
-                Self::grad(bb, x_frac - 1.0, y_frac - 1.0),
-            ),
-        )
+        Self::NORM_2D
+            * Self::lerp(
+                v,
+                Self::lerp(
+                    u,
+                    Self::grad(aa, x_frac, y_frac),
+                    Self::grad(ba, x_frac - 1.0, y_frac),
+                ),
+                Self::lerp(
+                    u,
+                    Self::grad(ab, x_frac, y_frac - 1.0),
+                    Self::grad(bb, x_frac - 1.0, y_frac - 1.0),
+                ),
+            )
     }
 
     /// Generates a 2D Perlin noise value that seamlessly wraps (tiles) at the given periods.
@@ -218,46 +257,42 @@ impl Perlin {
             "wrap_y must be in the range 1..=256"
         );
 
-        let x_floor = Self::floor(x);
-        let y_floor = Self::floor(y);
+        let (x_cell, x_frac) = Self::split(x);
+        let (y_cell, y_frac) = Self::split(y);
 
-        let mut x0 = x_floor as i32;
-        let mut y0 = y_floor as i32;
-        let mut x1 = x0 + 1;
-        let mut y1 = y0 + 1;
+        // The `+ 1` is taken in i64 and before wrapping, so it cannot overflow.
+        let wrap_x = wrap_x as i64;
+        let wrap_y = wrap_y as i64;
 
-        // Wrap coordinates and mask with 255 to stay within the permutation table bounds
-        x0 = x0.rem_euclid(wrap_x) & 255;
-        x1 = x1.rem_euclid(wrap_x) & 255;
-        y0 = y0.rem_euclid(wrap_y) & 255;
-        y1 = y1.rem_euclid(wrap_y) & 255;
-
-        let x_frac = x - x_floor;
-        let y_frac = y - y_floor;
+        let x0 = x_cell.rem_euclid(wrap_x) as usize;
+        let x1 = x_cell.wrapping_add(1).rem_euclid(wrap_x) as usize;
+        let y0 = y_cell.rem_euclid(wrap_y) as usize;
+        let y1 = y_cell.wrapping_add(1).rem_euclid(wrap_y) as usize;
 
         let u = Self::fade(x_frac);
         let v = Self::fade(y_frac);
 
         let p = &self.perm;
 
-        let aa = p[p[x0 as usize] as usize + y0 as usize];
-        let ab = p[p[x0 as usize] as usize + y1 as usize];
-        let ba = p[p[x1 as usize] as usize + y0 as usize];
-        let bb = p[p[x1 as usize] as usize + y1 as usize];
+        let aa = p[p[x0] as usize + y0];
+        let ab = p[p[x0] as usize + y1];
+        let ba = p[p[x1] as usize + y0];
+        let bb = p[p[x1] as usize + y1];
 
-        Self::lerp(
-            v,
-            Self::lerp(
-                u,
-                Self::grad(aa, x_frac, y_frac),
-                Self::grad(ba, x_frac - 1.0, y_frac),
-            ),
-            Self::lerp(
-                u,
-                Self::grad(ab, x_frac, y_frac - 1.0),
-                Self::grad(bb, x_frac - 1.0, y_frac - 1.0),
-            ),
-        )
+        Self::NORM_2D
+            * Self::lerp(
+                v,
+                Self::lerp(
+                    u,
+                    Self::grad(aa, x_frac, y_frac),
+                    Self::grad(ba, x_frac - 1.0, y_frac),
+                ),
+                Self::lerp(
+                    u,
+                    Self::grad(ab, x_frac, y_frac - 1.0),
+                    Self::grad(bb, x_frac - 1.0, y_frac - 1.0),
+                ),
+            )
     }
 
     /// Generates a 3D Perlin noise value for the given coordinates.
@@ -285,18 +320,14 @@ impl Perlin {
     /// let value = perlin.noise3d(10.5, -3.2, 0.7);
     /// ```
     pub fn noise3d(&self, x: f64, y: f64, z: f64) -> f64 {
-        let x_floor = Self::floor(x);
-        let y_floor = Self::floor(y);
-        let z_floor = Self::floor(z);
+        let (x_cell, x_frac) = Self::split(x);
+        let (y_cell, y_frac) = Self::split(y);
+        let (z_cell, z_frac) = Self::split(z);
 
-        // Mask with 255 to stay within the permutation table bounds
-        let x_int = ((x_floor as i32) & 255) as usize;
-        let y_int = ((y_floor as i32) & 255) as usize;
-        let z_int = ((z_floor as i32) & 255) as usize;
-
-        let x_frac = x - x_floor;
-        let y_frac = y - y_floor;
-        let z_frac = z - z_floor;
+        // Reduce to the 256-entry period; see `noise2d`.
+        let x_int = x_cell.rem_euclid(256) as usize;
+        let y_int = y_cell.rem_euclid(256) as usize;
+        let z_int = z_cell.rem_euclid(256) as usize;
 
         let u = Self::fade(x_frac);
         let v = Self::fade(y_frac);
@@ -360,18 +391,17 @@ impl From<Perlin> for u64 {
     }
 }
 
+impl From<&Perlin> for u64 {
+    fn from(perlin: &Perlin) -> Self {
+        perlin.seed
+    }
+}
+
 // Proxy used for serialization. We don't need to serialize the entire
 //	512 state, only the seed.
 #[cfg(feature = "serde-support")]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PerlinSeed(u64);
-
-#[cfg(feature = "serde-support")]
-impl From<Perlin> for PerlinSeed {
-    fn from(p: Perlin) -> Self {
-        PerlinSeed(p.seed)
-    }
-}
 
 #[cfg(feature = "serde-support")]
 impl From<PerlinSeed> for Perlin {

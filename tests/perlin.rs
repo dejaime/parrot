@@ -152,8 +152,8 @@ fn test_noise3d_varies_along_every_axis() {
     // Sampled over many points rather than one: the first version of this test
     // compared the cube centres (0.5, 0.5, 0.5) and (0.5, 0.5, 1.5) and failed,
     // because at a cube centre every fade is exactly 0.5 and the result is a
-    // plain mean of the eight corner gradients — a value that collides
-    // readily. The field was fine; the test was measuring one unlucky point.
+    // plain mean of the eight corner gradients, a value that collides readily.
+    // The field was fine; the test was measuring one unlucky point.
     let noise = Perlin::new(99);
     for (axis, delta) in [
         ("x", (1.0, 0.0, 0.0)),
@@ -174,4 +174,105 @@ fn test_noise3d_varies_along_every_axis() {
             "moving along {axis} changed the field in only {differing}/{samples} samples"
         );
     }
+}
+
+// Coordinate-handling regressions.
+
+#[test]
+fn test_wrapped_noise_survives_huge_coordinates() {
+    let noise = Perlin::new(42);
+    for x in [3.0e9f64, -3.0e9, 1.0e18, f64::MAX] {
+        let v = noise.noise2d_wrapped(x, 0.0, 10, 10);
+        assert!(
+            (-1.0..=1.0).contains(&v),
+            "noise2d_wrapped({x}) returned {v}, outside [-1.0, 1.0]"
+        );
+    }
+}
+
+#[test]
+fn test_noise_stays_in_range_for_extreme_coordinates() {
+    let noise = Perlin::new(42);
+    for x in [
+        1.0e18f64,
+        1.0e30,
+        1.0e300,
+        f64::MAX,
+        -1.0e30,
+        f64::INFINITY,
+        f64::NAN,
+    ] {
+        for f in [noise.noise2d(x, 0.25), noise.noise3d(x, 0.25, 0.5)] {
+            assert!(
+                (-1.0..=1.0).contains(&f),
+                "noise at x={x} returned {f}, outside the documented [-1.0, 1.0]"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_noise_tiles_with_period_256_past_2_pow_31() {
+    let noise = Perlin::new(42);
+    let base = 2_147_483_648.0f64; // 2^31
+
+    // The field must vary from cell to cell.
+    let a = noise.noise2d(base + 0.25, 0.25);
+    let b = noise.noise2d(base + 1000.0 + 0.25, 0.25);
+    assert_ne!(
+        a, b,
+        "field is constant past 2^31; the lattice cell is pinned"
+    );
+
+    // And tile with period 256 on both sides of 2^31.
+    for x in [0.25f64, 100.75, base + 0.25, base + 100.75] {
+        assert_eq!(
+            noise.noise2d(x, 0.25),
+            noise.noise2d(x + 256.0, 0.25),
+            "noise2d is not period-256 in x at {x}"
+        );
+    }
+}
+
+#[test]
+fn test_2d_gradients_are_not_axis_aligned() {
+    // Sampling a circle inside one cell should vary smoothly rather than snap
+    // to the axes.
+    let noise = Perlin::new(1234);
+    let mut distinct = std::collections::HashSet::new();
+    for i in 0..64 {
+        let t = i as f64 / 64.0 * std::f64::consts::TAU;
+        let v = noise.noise2d(10.5 + 0.4 * t.cos(), 20.5 + 0.4 * t.sin());
+        distinct.insert((v * 1.0e6) as i64);
+    }
+    assert!(
+        distinct.len() > 50,
+        "only {} distinct values around a cell; gradients look degenerate",
+        distinct.len()
+    );
+}
+
+#[test]
+fn test_seed_is_readable_without_consuming() {
+    let noise = Perlin::new(9876);
+    assert_eq!(noise.seed(), 9876);
+    assert_eq!(u64::from(&noise), 9876);
+    let _ = noise.noise2d(0.5, 0.5);
+    assert_eq!(u64::from(noise), 9876);
+}
+
+// Golden values for the 0.10.0 gradient set.
+#[test]
+fn test_noise2d_golden_values() {
+    let noise = Perlin::new(42);
+    assert_eq!(noise.noise2d(0.25, 0.25), -0.18886218471763205);
+    assert_eq!(noise.noise2d(10.5, -3.2), 0.1964977687159555);
+    assert_eq!(noise.noise2d(123.456, 78.9), 0.39261756797408737);
+}
+
+#[test]
+fn test_noise3d_golden_values() {
+    let noise = Perlin::new(42);
+    assert_eq!(noise.noise3d(0.25, 0.25, 0.25), 0.2931245304644108);
+    assert_eq!(noise.noise3d(10.5, -3.2, 0.7), -0.18581500800000006);
 }

@@ -1,8 +1,6 @@
 #![cfg(feature = "serde-support")]
 
 use parrot::{Parrot, Perlin};
-// Ensure you have serde_json in [dev-dependencies]
-use serde_json;
 
 #[test]
 fn test_parrot_state_restoration() {
@@ -45,4 +43,25 @@ fn test_perlin_reconstruction() {
         perlin2.noise2d(10.5, 20.5),
         "Noise values do not match after deserialization!"
     );
+}
+
+#[test]
+fn test_all_zero_state_is_rejected() {
+    // [0, 0] is absorbing: it emits 0 forever.
+    let result: Result<Parrot, _> = serde_json::from_str(r#"{"state":[0,0]}"#);
+    assert!(
+        result.is_err(),
+        "all-zero state deserialized into a dead RNG: {:?}",
+        result.map(|mut p| (0..4).map(|_| p.next_u64()).collect::<Vec<_>>())
+    );
+
+    // A single zero limb is a legal xoroshiro state and must still load.
+    for json in [r#"{"state":[0,1]}"#, r#"{"state":[1,0]}"#] {
+        let mut rng: Parrot = serde_json::from_str(json).expect("valid state rejected");
+        let values: Vec<u64> = (0..4).map(|_| rng.next_u64()).collect();
+        assert!(
+            values.iter().any(|&v| v != 0),
+            "{json} produced only zeros: {values:?}"
+        );
+    }
 }

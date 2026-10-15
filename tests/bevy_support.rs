@@ -69,3 +69,87 @@ fn test_rotations() {
         assert!((q.length() - 1.0).abs() < 1e-5);
     }
 }
+
+// Mirrors the Resource example in the README
+#[test]
+fn test_parrot_as_resource() {
+    #[derive(Resource, Default)]
+    struct Rolls(Vec<i32>);
+
+    fn roll_d20(mut rng: ResMut<Parrot>, mut rolls: ResMut<Rolls>) {
+        rolls.0.push(rng.gen_range(1, 21));
+    }
+
+    let mut app = App::new();
+    app.insert_resource(Parrot::new_from_str("player-defined-seed"))
+        .init_resource::<Rolls>()
+        .add_systems(Update, roll_d20);
+
+    for _ in 0..5 {
+        app.update();
+    }
+
+    let rolls = &app.world().resource::<Rolls>().0;
+    assert_eq!(rolls.len(), 5);
+    assert!(rolls.iter().all(|r| (1..21).contains(r)));
+
+    // The resource keeps advancing across frames
+    let mut expected = Parrot::new_from_str("player-defined-seed");
+    let expected: Vec<i32> = (0..5).map(|_| expected.gen_range(1, 21)).collect();
+    assert_eq!(rolls, &expected);
+}
+
+// Mirrors the Component example in the README.
+// Parrot is wrapped: since Bevy 0.20 a Resource is a unique component, so one
+// type cannot also be a per-entity component.
+#[test]
+fn test_parrot_as_component() {
+    #[derive(Component)]
+    struct Npc {
+        rng: Parrot,
+        moves: u32,
+    }
+
+    fn npc_decision(mut query: Query<&mut Npc>) {
+        for mut npc in &mut query {
+            if npc.rng.gen_bool(0.25) {
+                npc.moves += 1;
+            }
+        }
+    }
+
+    let mut app = App::new();
+    app.add_systems(Update, npc_decision);
+
+    let a = app
+        .world_mut()
+        .spawn(Npc {
+            rng: Parrot::new(1000),
+            moves: 0,
+        })
+        .id();
+    let b = app
+        .world_mut()
+        .spawn(Npc {
+            rng: Parrot::new(1001),
+            moves: 0,
+        })
+        .id();
+
+    for _ in 0..100 {
+        app.update();
+    }
+
+    // Each entity owns its stream, so query order cannot affect the result
+    let mut solo_a = Parrot::new(1000);
+    let expected_a = (0..100).filter(|_| solo_a.gen_bool(0.25)).count() as u32;
+    let mut solo_b = Parrot::new(1001);
+    let expected_b = (0..100).filter(|_| solo_b.gen_bool(0.25)).count() as u32;
+
+    assert_ne!(
+        expected_a, expected_b,
+        "seeds should yield distinct streams"
+    );
+    assert_eq!(app.world().get::<Npc>(a).unwrap().moves, expected_a);
+    assert_eq!(app.world().get::<Npc>(b).unwrap().moves, expected_b);
+}

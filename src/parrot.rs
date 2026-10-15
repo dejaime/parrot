@@ -9,9 +9,7 @@ pub trait RandomRange {
 impl RandomRange for u64 {
     fn generate_range(rng: &mut Parrot, min: u64, max: u64) -> u64 {
         assert!(min < max, "min must be less than max");
-        let range = max.wrapping_sub(min);
-        let random_value = rng.next_u64();
-        random_value % range + min
+        min.wrapping_add(rng.below_u64(max.wrapping_sub(min)))
     }
 }
 
@@ -19,9 +17,7 @@ impl RandomRange for i64 {
     fn generate_range(rng: &mut Parrot, min: i64, max: i64) -> i64 {
         assert!(min < max, "min must be less than max");
         let range = (max as u64).wrapping_sub(min as u64);
-        let random_value = rng.next_u64();
-        let offset = random_value % range;
-        min.wrapping_add(offset as i64)
+        min.wrapping_add(rng.below_u64(range) as i64)
     }
 }
 
@@ -29,56 +25,46 @@ impl RandomRange for i32 {
     fn generate_range(rng: &mut Parrot, min: i32, max: i32) -> i32 {
         assert!(min < max, "min must be less than max");
         let range = (max as u32).wrapping_sub(min as u32);
-        let random_value = rng.next_u64() as u32;
-        let offset = random_value % range;
-        min.wrapping_add(offset as i32)
+        min.wrapping_add(rng.below_u32(range) as i32)
     }
 }
 
 impl RandomRange for u32 {
     fn generate_range(rng: &mut Parrot, min: u32, max: u32) -> u32 {
         assert!(min < max, "min must be less than max");
-        let range = max.wrapping_sub(min);
-        let random_value = rng.next_u32();
-        random_value % range + min
+        min.wrapping_add(rng.below_u32(max.wrapping_sub(min)))
     }
 }
 
 impl RandomRange for u8 {
     fn generate_range(rng: &mut Parrot, min: u8, max: u8) -> u8 {
         assert!(min < max, "Parrot::gen_range: min must be < max");
-        let range = max.wrapping_sub(min);
-        let random_value = rng.next_u32();
-        (random_value % (range as u32)) as u8 + min
+        let range = max.wrapping_sub(min) as u32;
+        min.wrapping_add(rng.below_u32(range) as u8)
     }
 }
 
 impl RandomRange for u16 {
     fn generate_range(rng: &mut Parrot, min: u16, max: u16) -> u16 {
         assert!(min < max, "Parrot::gen_range: min must be < max");
-        let range = max.wrapping_sub(min);
-        let random_value = rng.next_u32();
-        (random_value % (range as u32)) as u16 + min
+        let range = max.wrapping_sub(min) as u32;
+        min.wrapping_add(rng.below_u32(range) as u16)
     }
 }
 
 impl RandomRange for i8 {
     fn generate_range(rng: &mut Parrot, min: i8, max: i8) -> i8 {
         assert!(min < max, "Parrot::gen_range: min must be < max");
-        let range = (max as u8).wrapping_sub(min as u8);
-        let random_value = rng.next_u32();
-        let offset = (random_value % (range as u32)) as u8;
-        min.wrapping_add(offset as i8)
+        let range = (max as u8).wrapping_sub(min as u8) as u32;
+        min.wrapping_add(rng.below_u32(range) as i8)
     }
 }
 
 impl RandomRange for i16 {
     fn generate_range(rng: &mut Parrot, min: i16, max: i16) -> i16 {
         assert!(min < max, "Parrot::gen_range: min must be < max");
-        let range = (max as u16).wrapping_sub(min as u16);
-        let random_value = rng.next_u32();
-        let offset = (random_value % (range as u32)) as u16;
-        min.wrapping_add(offset as i16)
+        let range = (max as u16).wrapping_sub(min as u16) as u32;
+        min.wrapping_add(rng.below_u32(range) as i16)
     }
 }
 
@@ -115,10 +101,31 @@ impl RandomRange for f32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde-support",
-    derive(serde::Serialize, serde::Deserialize)
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "ParrotState")
 )]
+#[cfg_attr(feature = "bevy-support", derive(bevy::prelude::Resource))]
 pub struct Parrot {
     state: [u64; 2],
+}
+
+// Deserialization proxy. `[0, 0]` is absorbing: it emits `0` forever.
+#[cfg(feature = "serde-support")]
+#[derive(serde::Deserialize)]
+struct ParrotState {
+    state: [u64; 2],
+}
+
+#[cfg(feature = "serde-support")]
+impl core::convert::TryFrom<ParrotState> for Parrot {
+    type Error = &'static str;
+
+    fn try_from(proxy: ParrotState) -> Result<Self, Self::Error> {
+        if proxy.state == [0, 0] {
+            return Err("Parrot: invalid all-zero state; the generator would only ever emit 0");
+        }
+        Ok(Parrot { state: proxy.state })
+    }
 }
 
 /// A type alias for [`Parrot`].
@@ -183,6 +190,32 @@ impl Parrot {
         result
     }
 
+    /// Draws a uniformly distributed value in `[0, range)`.
+    #[inline]
+    fn below_u64(&mut self, range: u64) -> u64 {
+        debug_assert!(range > 0, "range must be non-zero");
+        let threshold = range.wrapping_neg() % range; // 2^64 % range
+        loop {
+            let value = self.next_u64();
+            if value >= threshold {
+                return value % range;
+            }
+        }
+    }
+
+    /// Draws a uniformly distributed value in `[0, range)` from 32 bits.
+    #[inline]
+    fn below_u32(&mut self, range: u32) -> u32 {
+        debug_assert!(range > 0, "range must be non-zero");
+        let threshold = range.wrapping_neg() % range; // 2^32 % range
+        loop {
+            let value = self.next_u32();
+            if value >= threshold {
+                return value % range;
+            }
+        }
+    }
+
     /// Generates a random `u32`.
     pub fn next_u32(&mut self) -> u32 {
         self.next_u64() as u32
@@ -237,6 +270,10 @@ impl Parrot {
 
     /// Generates a boolean value with a specified probability of being true.
     ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is `NaN` or outside `[0.0, 1.0]`.
+    ///
     /// # Example
     ///
     /// ```
@@ -246,6 +283,10 @@ impl Parrot {
     /// let is_crit = rng.gen_bool(0.05); // 5% chance
     /// ```
     pub fn gen_bool(&mut self, probability: f64) -> bool {
+        assert!(
+            (0.0..=1.0).contains(&probability),
+            "Parrot::gen_bool: probability must be a number in [0.0, 1.0]"
+        );
         self.next_f64() < probability
     }
 
@@ -280,27 +321,22 @@ impl Parrot {
 }
 
 #[cfg(feature = "rand-support")]
-use rand_core::{Error, RngCore, SeedableRng};
+use rand_core::{Infallible, SeedableRng, TryRng};
 
 #[cfg(feature = "rand-support")]
-impl RngCore for Parrot {
-    fn next_u32(&mut self) -> u32 {
-        // We just truncate the u64. This is standard practice.
-        self.next_u32()
+impl TryRng for Parrot {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(Parrot::next_u32(self))
     }
 
-    fn next_u64(&mut self) -> u64 {
-        self.next_u64()
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(Parrot::next_u64(self))
     }
 
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        // rand_core provides a helper to fill byte arrays efficiently using u64 chunks
-        rand_core::impls::fill_bytes_via_next(self, dest)
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Error> {
-        self.fill_bytes(dest);
-        Ok(())
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        rand_core::utils::fill_bytes_via_next_word(dst, || Ok(Parrot::next_u64(self)))
     }
 }
 

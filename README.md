@@ -15,7 +15,7 @@ Parrot is a no dependency, lightweight, strictly deterministic procedural genera
 
 - **Convenient Seeding**: Use `u64` or `str` seeds for creative products and games!
 
-- **Deterministic and Thread Safe Perlin Noise**: Spatially coherent 2D and 3D noise that uses a static permutation table (no "TV static" artifacts or mutable state). The noise generator is immutable (&self) and can be shared across threads without locking. `noise2d_wrapped` tiles seamlessly at a chosen period; `noise3d` is what you want for anything that isn't a plane — sampling a sphere through a longitude/latitude parameterisation stretches at the equator, pinches at the poles and needs a seam, and sampling a 3D field at a point on the sphere has none of those.
+- **Deterministic and Thread Safe Perlin Noise**: Spatially coherent 2D and 3D noise that uses a static permutation table (no "TV static" artifacts or mutable state). The noise generator is immutable (&self) and can be shared across threads without locking. `noise2d_wrapped` tiles seamlessly at a chosen period; `noise3d` is what you want for anything that isn't a plane. Sampling a sphere through a longitude/latitude parameterisation stretches at the equator, pinches at the poles and needs a seam; sampling a 3D field at a point on the sphere has none of those.
 
 - **Serde Support**: need to save and load the current generator state? Easy done with serde support.
 
@@ -27,14 +27,14 @@ Add this to your Cargo.toml:
 
 ```toml
 [dependencies]
-parrot-rng = "0.9.0"
+parrot-rng = "0.10.0"
 ```
 
 Or alternatively, if don't need `no_std` and want more features, pick and choose:
 
 ```toml
 [dependencies]
-parrot-rng = { version = "0.9.0", features = ["rand-support", "serde-support", "bevy-support"] }
+parrot-rng = { version = "0.10.0", features = ["rand-support", "serde-support", "bevy-support"] }
 ```
 
 ## Usage
@@ -232,18 +232,21 @@ Enable Bevy Engine integration with the `"bevy-support"` feature.
 
 ```toml
 [dependencies]
-parrot-rng = { version = "0.9.0", features = ["rand-support", "bevy-support"] }
+parrot-rng = { version = "0.10.0", features = ["rand-support", "bevy-support"] }
 ```
 
 ### 1. Global Deterministic RNG (Resource)
 
-Add `Parrot` as a resource to share a single random number generator across systems.
+`Parrot` implements Bevy's `Resource`, so it can be inserted directly to share a
+single random number generator across systems.
 
 ```rust
 use bevy::prelude::*;
 use parrot::prelude::*;
 
 fn main() {
+    let player_defined_seed = "dungeon-level-1";
+
     App::new()
         .insert_resource(Parrot::new_from_str(player_defined_seed))
         .add_systems(Update, print_d20_roll)
@@ -256,9 +259,27 @@ fn print_d20_roll(mut rng: ResMut<Parrot>) {
 }
 ```
 
+A single shared resource means the sequence depends on the order systems happen
+to run in. Use the component pattern below when you need per-entity determinism.
+
+`Perlin` is a `Resource` too, and is a natural fit for one since it is immutable
+and thread-safe, so a whole world can share one noise field:
+
+```rust
+app.insert_resource(Perlin::new_from_string("overworld"));
+
+fn sample_height(noise: Res<Perlin>) {
+    let h = noise.noise2d(12.5, 40.25);
+}
+```
+
 ### 2. Context-Specific RNG (Component)
 
-Attach `Parrot` to entities to ensure their behavior remains deterministic regardless of system execution order.
+Give each entity its own `Parrot` so its behavior stays deterministic regardless
+of system execution order. Wrap it in your own component rather than querying for
+`Parrot` directly: as of Bevy 0.20 a `Resource` *is* a unique component stored on
+one dedicated entity, so the same type cannot also be used as a per-entity
+component.
 
 ```rust
 use bevy::prelude::*;
@@ -269,10 +290,16 @@ struct Npc {
     rng: Parrot,
 }
 
-fn spawn_npc(mut commands: Commands) {
-    commands.spawn(Npc {
-        rng: Parrot::new(global_seed + entity_id),
-    });
+const GLOBAL_SEED: u64 = 1234;
+
+fn spawn_npcs(mut commands: Commands) {
+    for npc_id in 0..10 {
+        commands.spawn(Npc {
+            // Mixing the seed with a stable per-entity id keeps every NPC on
+            // its own reproducible stream.
+            rng: Parrot::new(GLOBAL_SEED + npc_id),
+        });
+    }
 }
 
 fn npc_decision(mut query: Query<&mut Npc>) {
@@ -283,6 +310,12 @@ fn npc_decision(mut query: Query<&mut Npc>) {
     }
 }
 ```
+
+## 0.10.0 Determinism Break
+
+`gen_range` was biased on wider ranges and `noise2d` had axis-aligned
+gradients. Both are fixed in 0.10.0, which means the values a seed produces have
+changed.
 
 ## License
 

@@ -6,9 +6,6 @@ use std::thread;
 // We need num_cpus to know how far to scale
 // Ensure num_cpus is in [dev-dependencies]
 
-#[cfg(feature = "rand-support")]
-use rand_core::RngCore;
-
 // 1. PARROT SCALING
 fn bench_parrot_scaling(c: &mut Criterion) {
     let mut group = c.benchmark_group("Parrot Scaling (Throughput)");

@@ -2,8 +2,6 @@
 #[test]
 fn test_compatibility_with_rand_ecosystem() {
     use parrot::Parrot;
-    // We import this trait from the `rand` crate.
-    // If Parrot didn't implement RngCore, this would fail to compile.
     use rand::SeedableRng;
     use rand::seq::SliceRandom;
 
@@ -15,7 +13,7 @@ fn test_compatibility_with_rand_ecosystem() {
     let original = data.clone();
 
     // 3. Use a standard `rand` method (shuffle)
-    // This is the moment of truth: .shuffle() requires &mut impl RngCore
+    // .shuffle() requires &mut impl Rng
     data.shuffle(&mut rng);
 
     // 4. Verify it actually did something
@@ -38,8 +36,7 @@ fn test_compatibility_with_rand_ecosystem() {
     );
 
     // 6. Test "Splitting" (SeedableRng::from_rng)
-    // This allows creating a new independent RNG from an existing one
-    let mut child_rng = Parrot::from_rng(&mut rng).expect("Failed to create RNG from RNG");
+    let mut child_rng = Parrot::from_rng(&mut rng);
     let _val = child_rng.next_u64();
     assert_ne!(rng.next_u64(), child_rng.next_u64());
 }

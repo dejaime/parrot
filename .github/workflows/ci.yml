@@ -35,13 +35,42 @@ jobs:
       - name: "Run Tests (Feature: rand-support)"
         run: cargo test --verbose --features rand-support
 
-      # 4. Check Standard Benchmarks Compile
+      # 4. Test serde support
+      - name: "Run Tests (Feature: serde-support)"
+        run: cargo test --verbose --features serde-support
+
+      # 5. Test Bevy support
+      - name: "Run Tests (Feature: bevy-support)"
+        run: cargo test --verbose --features bevy-support
+
+      # 6. Test all features together
+      - name: "Run Tests (All Features)"
+        run: cargo test --verbose --features rand-support,serde-support,bevy-support
+
+      # 7. Check Standard Benchmarks Compile
       - name: Check Benchmarks Compile
         run: cargo bench --verbose --features rand-support --no-run
 
-      # 5. Verify Examples
+      # 8. Verify Examples
       - name: Run Example Sanity Check
         run: cargo run --example run_rng_range -- hello 0 10 1000
+
+  no-std:
+    name: no_std (bare metal)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        run: rustup update stable && rustup target add thumbv7em-none-eabi
+
+      - name: Build for thumbv7em-none-eabi
+        run: cargo build --target thumbv7em-none-eabi
+
+      - name: Build for thumbv7em-none-eabi (serde-support)
+        run: cargo build --target thumbv7em-none-eabi --features serde-support
+
+      - name: Build for thumbv7em-none-eabi (rand-support)
+        run: cargo build --target thumbv7em-none-eabi --features rand-support
 
   lint:
     name: Lint & Fmt
@@ -56,3 +85,6 @@ jobs:
 
       - name: Check Clippy (Lints)
         run: cargo clippy --features rand-support -- -D warnings
+
+      - name: Check Clippy (All Features)
+        run: cargo clippy --features rand-support,serde-support,bevy-support --all-targets -- -D warnings
