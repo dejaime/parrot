@@ -18,7 +18,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Rust
         run: rustup update stable
@@ -59,7 +59,7 @@ jobs:
     name: no_std (bare metal)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Rust
         run: rustup update stable && rustup target add thumbv7em-none-eabi
 
@@ -76,7 +76,7 @@ jobs:
     name: Lint & Fmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Rust
         run: rustup update stable && rustup component add clippy rustfmt
 
