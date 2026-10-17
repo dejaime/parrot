@@ -1,94 +1,44 @@
+//! The [`Parrot`] generator: seeding, raw draws, state and sub-streams.
+
 use crate::hash::fnv1a_64;
 
-/// A trait for types that can be generated within a range.
-pub trait RandomRange {
-    /// Generates a random value in the range [`min`, `max`).
-    fn generate_range(rng: &mut Parrot, min: Self, max: Self) -> Self;
+// Kept at the 0.10 path.
+pub use crate::range::{RandomRange, SampleRange};
+
+const GOLDEN_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// The SplitMix64 finaliser: a bijective 64-bit mixer.
+#[inline(always)]
+pub(crate) fn mix64(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
-impl RandomRange for u64 {
-    fn generate_range(rng: &mut Parrot, min: u64, max: u64) -> u64 {
-        assert!(min < max, "min must be less than max");
-        min.wrapping_add(rng.below_u64(max.wrapping_sub(min)))
+#[inline(always)]
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(GOLDEN_GAMMA);
+    mix64(*state)
+}
+
+#[inline]
+fn hash_parts(seed: u64, parts: impl Iterator<Item = u64>) -> u64 {
+    let mut h = mix64(seed.wrapping_add(GOLDEN_GAMMA));
+    for part in parts {
+        h = mix64((h ^ part).wrapping_add(GOLDEN_GAMMA));
     }
+    h
 }
 
-impl RandomRange for i64 {
-    fn generate_range(rng: &mut Parrot, min: i64, max: i64) -> i64 {
-        assert!(min < max, "min must be less than max");
-        let range = (max as u64).wrapping_sub(min as u64);
-        min.wrapping_add(rng.below_u64(range) as i64)
-    }
-}
+// xoroshiro128** jump polynomials: 2^64 and 2^96 steps.
+const JUMP: [u64; 2] = [0xdf90_0294_d8f5_54a5, 0x1708_65df_4b32_01fc];
+const LONG_JUMP: [u64; 2] = [0xd2a9_8b26_625e_ee7b, 0xdddf_9b10_90aa_7ac1];
 
-impl RandomRange for i32 {
-    fn generate_range(rng: &mut Parrot, min: i32, max: i32) -> i32 {
-        assert!(min < max, "min must be less than max");
-        let range = (max as u32).wrapping_sub(min as u32);
-        min.wrapping_add(rng.below_u32(range) as i32)
-    }
-}
-
-impl RandomRange for u32 {
-    fn generate_range(rng: &mut Parrot, min: u32, max: u32) -> u32 {
-        assert!(min < max, "min must be less than max");
-        min.wrapping_add(rng.below_u32(max.wrapping_sub(min)))
-    }
-}
-
-impl RandomRange for u8 {
-    fn generate_range(rng: &mut Parrot, min: u8, max: u8) -> u8 {
-        assert!(min < max, "Parrot::gen_range: min must be < max");
-        let range = max.wrapping_sub(min) as u32;
-        min.wrapping_add(rng.below_u32(range) as u8)
-    }
-}
-
-impl RandomRange for u16 {
-    fn generate_range(rng: &mut Parrot, min: u16, max: u16) -> u16 {
-        assert!(min < max, "Parrot::gen_range: min must be < max");
-        let range = max.wrapping_sub(min) as u32;
-        min.wrapping_add(rng.below_u32(range) as u16)
-    }
-}
-
-impl RandomRange for i8 {
-    fn generate_range(rng: &mut Parrot, min: i8, max: i8) -> i8 {
-        assert!(min < max, "Parrot::gen_range: min must be < max");
-        let range = (max as u8).wrapping_sub(min as u8) as u32;
-        min.wrapping_add(rng.below_u32(range) as i8)
-    }
-}
-
-impl RandomRange for i16 {
-    fn generate_range(rng: &mut Parrot, min: i16, max: i16) -> i16 {
-        assert!(min < max, "Parrot::gen_range: min must be < max");
-        let range = (max as u16).wrapping_sub(min as u16) as u32;
-        min.wrapping_add(rng.below_u32(range) as i16)
-    }
-}
-
-impl RandomRange for f64 {
-    fn generate_range(rng: &mut Parrot, min: f64, max: f64) -> f64 {
-        assert!(min < max, "min must be less than max");
-        min + (max - min) * rng.next_f64()
-    }
-}
-
-impl RandomRange for f32 {
-    fn generate_range(rng: &mut Parrot, min: f32, max: f32) -> f32 {
-        assert!(min < max, "min must be less than max");
-        let range = max - min;
-        min + range * (rng.next_f32())
-    }
-}
-
-/// A strictly deterministic, lightweight random number generator.
+/// A strictly deterministic xoroshiro128** generator: 16 bytes of state, the
+/// same sequence on every architecture, `no_std`.
 ///
-/// `Parrot` uses the **Xoroshiro128\*\*** algorithm. It is designed to be:
-/// - **Fast:** Suitable for real-time applications (games, simulations).
-/// - **Portable:** Guarantees the same sequence of numbers on any architecture (x86, ARM, WASM).
-/// - **Embedded-friendly:** Uses a small state (16 bytes) and works in `no_std` environments.
+/// `Clone` but not `Copy`: an implicit copy would silently fork the stream.
+/// Use [`Parrot::fork`] for an independent child.
 ///
 /// # Example
 ///
@@ -98,7 +48,7 @@ impl RandomRange for f32 {
 /// let mut rng = Parrot::new(12345);
 /// let val = rng.gen_range(0, 100);
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde-support",
     derive(serde::Serialize, serde::Deserialize),
@@ -109,7 +59,7 @@ pub struct Parrot {
     state: [u64; 2],
 }
 
-// Deserialization proxy. `[0, 0]` is absorbing: it emits `0` forever.
+// Deserialization proxy so the all-zero state can be rejected.
 #[cfg(feature = "serde-support")]
 #[derive(serde::Deserialize)]
 struct ParrotState {
@@ -121,10 +71,8 @@ impl core::convert::TryFrom<ParrotState> for Parrot {
     type Error = &'static str;
 
     fn try_from(proxy: ParrotState) -> Result<Self, Self::Error> {
-        if proxy.state == [0, 0] {
-            return Err("Parrot: invalid all-zero state; the generator would only ever emit 0");
-        }
-        Ok(Parrot { state: proxy.state })
+        Parrot::from_state(proxy.state)
+            .ok_or("Parrot: invalid all-zero state; the generator would only ever emit 0")
     }
 }
 
@@ -132,57 +80,85 @@ impl core::convert::TryFrom<ParrotState> for Parrot {
 pub type ParrotRng = Parrot;
 
 impl Parrot {
-    /// Creates a new RNG instance seeded from a string.
+    /// Creates a generator from a `u64` seed.
     ///
-    /// The string is hashed using the FNV-1a algorithm to produce a 64-bit seed.
-    /// This allows using human-readable seeds like "dungeon-level-1".
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use parrot::Parrot;
-    ///
-    /// let mut rng = Parrot::new_from_str("hello world");
-    /// ```
+    /// The state is expanded with SplitMix64; every seed, including `0`, is valid.
+    pub fn new(seed: u64) -> Self {
+        let mut sm = seed;
+        let s0 = splitmix64(&mut sm);
+        let s1 = splitmix64(&mut sm);
+        Parrot { state: [s0, s1] }
+    }
+
+    /// Creates a generator from a string seed (FNV-1a hashed).
     pub fn new_from_str(seed_str: &str) -> Self {
         let seed_u64 = fnv1a_64(seed_str.as_bytes());
         Self::new(seed_u64)
     }
 
-    /// Creates a new RNG instance from a `u64` seed.
+    /// Creates a generator from several parts, such as a world seed and a chunk
+    /// coordinate.
     ///
-    /// This initializes the internal state using a SplitMix64-style step and performs
-    /// a warmup phase to ensure the initial output is sufficiently random.
-    ///
-    /// If `seed` is `0`, it is treated as `1` to avoid the invalid all-zero state.
+    /// Order and length both matter, and `new_from_parts(&[s])` is not `new(s)`.
     ///
     /// # Example
     ///
     /// ```
     /// use parrot::Parrot;
     ///
-    /// let mut rng = Parrot::new(42);
+    /// let world_seed = 1234;
+    /// let (chunk_x, chunk_y) = (17u64, 3u64);
+    /// let mut chunk_rng = Parrot::new_from_parts(&[world_seed, chunk_x, chunk_y]);
     /// ```
-    pub fn new(seed: u64) -> Self {
-        let mut rng = Parrot { state: [0; 2] };
-        rng.state[0] = if seed > 0 { seed } else { 1 };
-
-        rng.state[1] = seed.wrapping_mul(6364136223846793005);
-        for _ in 0..10 {
-            rng.next_u64();
-        }
-        rng
+    pub fn new_from_parts(parts: &[u64]) -> Self {
+        Self::new(hash_parts(0, parts.iter().copied()))
     }
 
+    /// Stateless, well-mixed hash of a seed and integer coordinates, for
+    /// "random value at tile `(x, y)`" lookups that must not depend on visit order.
+    pub fn hash_at(seed: u64, coords: &[i64]) -> u64 {
+        hash_parts(seed, coords.iter().map(|&c| c as u64))
+    }
+
+    /// Rebuilds a generator from a state captured with [`Parrot::state`].
+    ///
+    /// Returns `None` for `[0, 0]`, the one invalid xoroshiro state.
+    pub fn from_state(state: [u64; 2]) -> Option<Self> {
+        if state == [0, 0] {
+            return None;
+        }
+        Some(Parrot { state })
+    }
+
+    /// The raw state; [`Parrot::from_state`] resumes the sequence from it.
+    #[inline]
+    pub fn state(&self) -> [u64; 2] {
+        self.state
+    }
+
+    /// The state as 16 little-endian bytes, for storage without `serde`.
+    pub fn to_le_bytes(&self) -> [u8; 16] {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&self.state[0].to_le_bytes());
+        bytes[8..].copy_from_slice(&self.state[1].to_le_bytes());
+        bytes
+    }
+
+    /// Rebuilds a generator from [`Parrot::to_le_bytes`]. `None` for the all-zero state.
+    pub fn from_le_bytes(bytes: [u8; 16]) -> Option<Self> {
+        let s0 = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let s1 = u64::from_le_bytes(bytes[8..].try_into().unwrap());
+        Self::from_state([s0, s1])
+    }
+
+    /// Generates a random `u64`. Every other draw is derived from this.
     #[inline(always)]
     pub fn next_u64(&mut self) -> u64 {
         let state0 = self.state[0];
         let mut state1 = self.state[1];
 
-        // The xoroshiro128** scrambler: multiply, rotate, multiply
         let result = state0.wrapping_mul(5).rotate_left(7).wrapping_mul(9);
 
-        // The state transition remains completely identical
         state1 ^= state0;
         self.state[0] = state0.rotate_left(24) ^ state1 ^ (state1 << 16);
         self.state[1] = state1.rotate_left(37);
@@ -190,98 +166,105 @@ impl Parrot {
         result
     }
 
-    /// Draws a uniformly distributed value in `[0, range)`.
+    /// Uniform in `[0, range)` by Lemire's nearly-divisionless method.
     #[inline]
-    fn below_u64(&mut self, range: u64) -> u64 {
+    pub(crate) fn below_u64(&mut self, range: u64) -> u64 {
         debug_assert!(range > 0, "range must be non-zero");
-        let threshold = range.wrapping_neg() % range; // 2^64 % range
-        loop {
-            let value = self.next_u64();
-            if value >= threshold {
-                return value % range;
+        let mut m = self.next_u64() as u128 * range as u128;
+        let mut low = m as u64;
+        if low < range {
+            let threshold = range.wrapping_neg() % range; // 2^64 % range
+            while low < threshold {
+                m = self.next_u64() as u128 * range as u128;
+                low = m as u64;
             }
         }
+        (m >> 64) as u64
     }
 
-    /// Draws a uniformly distributed value in `[0, range)` from 32 bits.
+    /// Uniform in `[0, range)` from a 32-bit draw.
     #[inline]
-    fn below_u32(&mut self, range: u32) -> u32 {
+    pub(crate) fn below_u32(&mut self, range: u32) -> u32 {
         debug_assert!(range > 0, "range must be non-zero");
-        let threshold = range.wrapping_neg() % range; // 2^32 % range
-        loop {
-            let value = self.next_u32();
-            if value >= threshold {
-                return value % range;
+        let mut m = self.next_u32() as u64 * range as u64;
+        let mut low = m as u32;
+        if low < range {
+            let threshold = range.wrapping_neg() % range; // 2^32 % range
+            while low < threshold {
+                m = self.next_u32() as u64 * range as u64;
+                low = m as u32;
             }
         }
+        (m >> 32) as u32
     }
 
     /// Generates a random `u32`.
+    #[inline]
     pub fn next_u32(&mut self) -> u32 {
         self.next_u64() as u32
     }
 
+    /// Generates a random `u16`.
+    #[inline]
+    pub fn next_u16(&mut self) -> u16 {
+        self.next_u64() as u16
+    }
+
+    /// Generates a random `u8`.
+    #[inline]
+    pub fn next_u8(&mut self) -> u8 {
+        self.next_u64() as u8
+    }
+
     /// Generates a random `i64`.
+    #[inline]
     pub fn next_i64(&mut self) -> i64 {
         self.next_u64() as i64
     }
 
     /// Generates a random `i32`.
+    #[inline]
     pub fn next_i32(&mut self) -> i32 {
         self.next_u64() as i32
     }
 
-    /// Generates a random value in the range `[min, max)`.
-    ///
-    /// The result is inclusive of `min` and exclusive of `max`.
-    /// Supports `u64`, `i64`, and `i32`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `min >= max`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use parrot::Parrot;
-    ///
-    /// let mut rng = Parrot::new(42);
-    /// let n = rng.gen_range(10, 20); // 10 <= n < 20 (inferred as i32)
-    /// ```
-    pub fn gen_range<T: RandomRange>(&mut self, min: T, max: T) -> T {
-        T::generate_range(self, min, max)
+    /// Generates a random `i16`.
+    #[inline]
+    pub fn next_i16(&mut self) -> i16 {
+        self.next_u64() as i16
     }
 
-    /// Generates a random value in the range `[min, max)` using a `Range` object.
-    ///
-    /// This is a convenience method for `gen_range` that accepts a `Range`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use parrot::Parrot;
-    ///
-    /// let mut rng = Parrot::new(42);
-    /// let n = rng.gen_in_range(10..20);
-    /// ```
-    pub fn gen_in_range<T: RandomRange>(&mut self, range: core::ops::Range<T>) -> T {
-        self.gen_range(range.start, range.end)
+    /// Generates a random `i8`.
+    #[inline]
+    pub fn next_i8(&mut self) -> i8 {
+        self.next_u64() as i8
     }
 
-    /// Generates a boolean value with a specified probability of being true.
+    /// Generates a fair coin flip.
+    #[inline]
+    pub fn next_bool(&mut self) -> bool {
+        (self.next_u64() >> 63) != 0
+    }
+
+    /// Generates a random `f64` in `[0.0, 1.0)` with 53 bits of resolution.
+    #[inline]
+    pub fn next_f64(&mut self) -> f64 {
+        let random_value = self.next_u64();
+        (random_value >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Generates a random `f32` in `[0.0, 1.0)` with 24 bits of resolution.
+    #[inline]
+    pub fn next_f32(&mut self) -> f32 {
+        let random_value = self.next_u64();
+        (random_value >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Returns `true` with the given probability.
     ///
     /// # Panics
     ///
     /// Panics if `probability` is `NaN` or outside `[0.0, 1.0]`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use parrot::Parrot;
-    ///
-    /// let mut rng = Parrot::new(42);
-    /// let is_crit = rng.gen_bool(0.05); // 5% chance
-    /// ```
     pub fn gen_bool(&mut self, probability: f64) -> bool {
         assert!(
             (0.0..=1.0).contains(&probability),
@@ -290,33 +273,80 @@ impl Parrot {
         self.next_f64() < probability
     }
 
-    /// Generates a random floating-point number in the range `[0.0, 1.0)`.
+    /// Returns `true` with probability exactly `numerator / denominator`.
     ///
-    /// This implementation generates 53 bits of randomness for the significand,
-    /// providing a uniform distribution.
+    /// # Panics
+    ///
+    /// Panics if `denominator` is `0` or `numerator > denominator`.
+    pub fn gen_ratio(&mut self, numerator: u32, denominator: u32) -> bool {
+        assert!(
+            denominator > 0 && numerator <= denominator,
+            "Parrot::gen_ratio: need 0 < denominator and numerator <= denominator"
+        );
+        self.below_u32(denominator) < numerator
+    }
+
+    /// Fills `dst` with the little-endian bytes of successive [`Parrot::next_u64`]s.
+    pub fn fill_bytes(&mut self, dst: &mut [u8]) {
+        let mut chunks = dst.chunks_exact_mut(8);
+        for chunk in &mut chunks {
+            chunk.copy_from_slice(&self.next_u64().to_le_bytes());
+        }
+        let rem = chunks.into_remainder();
+        if !rem.is_empty() {
+            let bytes = self.next_u64().to_le_bytes();
+            rem.copy_from_slice(&bytes[..rem.len()]);
+        }
+    }
+
+    /// Fills `dst` with random `u64`s, one [`Parrot::next_u64`] each.
+    pub fn fill_u64(&mut self, dst: &mut [u64]) {
+        for word in dst {
+            *word = self.next_u64();
+        }
+    }
+
+    /// Creates an independent child generator seeded from this one's next output.
     ///
     /// # Example
     ///
     /// ```
     /// use parrot::Parrot;
     ///
-    /// let mut rng = Parrot::new(42);
-    /// let f = rng.next_f64(); // 0.0 <= f < 1.0
+    /// let mut world = Parrot::new(1);
+    /// let mut weather = world.fork();
+    /// let mut loot = world.fork();
+    /// assert_ne!(weather.next_u64(), loot.next_u64());
     /// ```
-    pub fn next_f64(&mut self) -> f64 {
-        let random_value = self.next_u64();
-        (random_value >> 11) as f64 / (1u64 << 53) as f64
+    pub fn fork(&mut self) -> Self {
+        Self::new(self.next_u64())
     }
 
-    /// Generates a random `f32` in the range `[0.0, 1.0)`.
+    /// Advances the generator by 2^64 steps.
     ///
-    /// Technically, the max value generated would be 0.99999976...
-    ///
-    /// This implementation uses 22 bits of randomness (dropping 2 bits of precision)
-    /// to reduce floating point variation between platforms (effectively making it an "f30").
-    pub fn next_f32(&mut self) -> f32 {
-        let random_value = self.next_u64();
-        (random_value >> 42) as f32 / (1u64 << 22) as f32
+    /// Repeated on clones of one generator, this yields non-overlapping
+    /// sub-sequences of 2^64 values each for parallel workers.
+    pub fn jump(&mut self) {
+        self.apply_jump(&JUMP);
+    }
+
+    /// Advances the generator by 2^96 steps, for a second level of [`Parrot::jump`].
+    pub fn long_jump(&mut self) {
+        self.apply_jump(&LONG_JUMP);
+    }
+
+    fn apply_jump(&mut self, polynomial: &[u64; 2]) {
+        let (mut s0, mut s1) = (0u64, 0u64);
+        for &word in polynomial {
+            for bit in 0..64 {
+                if word & (1u64 << bit) != 0 {
+                    s0 ^= self.state[0];
+                    s1 ^= self.state[1];
+                }
+                self.next_u64();
+            }
+        }
+        self.state = [s0, s1];
     }
 }
 
@@ -336,7 +366,8 @@ impl TryRng for Parrot {
     }
 
     fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-        rand_core::utils::fill_bytes_via_next_word(dst, || Ok(Parrot::next_u64(self)))
+        Parrot::fill_bytes(self, dst);
+        Ok(())
     }
 }
 
@@ -345,14 +376,7 @@ impl SeedableRng for Parrot {
     type Seed = [u8; 16];
 
     fn from_seed(seed: Self::Seed) -> Self {
-        let s0 = u64::from_le_bytes(seed[0..8].try_into().unwrap());
-        let s1 = u64::from_le_bytes(seed[8..16].try_into().unwrap());
-
-        if s0 == 0 && s1 == 0 {
-            return Parrot::new(0);
-        }
-
-        Parrot { state: [s0, s1] }
+        Parrot::from_le_bytes(seed).unwrap_or_else(|| Parrot::new(0))
     }
 
     fn seed_from_u64(state: u64) -> Self {

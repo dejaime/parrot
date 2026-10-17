@@ -45,9 +45,9 @@ mod component_example {
     fn spawn_npcs(mut commands: Commands) {
         for npc_id in 0..10 {
             commands.spawn(Npc {
-                // Mixing the seed with a stable per-entity id keeps every NPC on
+                // Hashing the seed with a stable per-entity id keeps every NPC on
                 // its own reproducible stream.
-                rng: Parrot::new(GLOBAL_SEED + npc_id),
+                rng: Parrot::new_from_parts(&[GLOBAL_SEED, npc_id]),
             });
         }
     }

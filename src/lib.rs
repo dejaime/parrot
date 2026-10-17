@@ -1,67 +1,48 @@
 #![cfg_attr(not(feature = "std"), no_std)]
+#![warn(missing_docs)]
 
 //! # Parrot RNG 🦜
 //!
-//! **Parrot** (`parrot-rng`) is a lightweight, strictly deterministic procedural generation library.
+//! **Parrot** (`parrot-rng`) is a lightweight, strictly deterministic procedural
+//! generation library: a seed produces the same values on x86, ARM and WASM,
+//! for every draw in the crate (floats, Gaussians and unit vectors included,
+//! since nothing goes through the platform `libm`). `no_std` compatible.
 //!
-//! It is designed for game development, generative art, and embedded systems where reproducibility is critical.
-//! If you run a Parrot RNG with the seed `12345` on a high-end PC, a Raspberry Pi, or in a web browser (WASM),
-//! you will get the **exact same sequence of numbers**.
-//!
-//!
-//! ## Features
-//!
-//! * **Deterministic:** 100% portable results across all major architectures (x86, ARM, WASM).
-//! * **`#[no_std]`:** Works in embedded, resource-constrained, and bare-metal environments.
-//! * **String Seeds:** Use human-readable strings like "mountain" or "level-1" to seed your generators.
-//! * **Perlin Noise:** A stateless, immutable, and thread-safe 2D noise generator.
-//!
-//! ## Quick Start: RNG
+//! * **Seeding:** integers, strings, and [`Parrot::new_from_parts`] for
+//!   per-chunk or per-entity streams; [`Parrot::fork`] and [`Parrot::jump`].
+//! * **Draws:** ranges, booleans, Gaussians, unit vectors and quaternions.
+//! * **Slices:** [`Parrot::shuffle`], [`Parrot::choose`], [`Parrot::choose_weighted`].
+//! * **Perlin noise:** 1D/2D/3D, tiling, and octave (fBm) helpers.
 //!
 //! ```rust
 //! use parrot::prelude::*;
 //!
-//! // Create a new RNG from a seed
-//! let mut rng = Parrot::new(42);
-//!
-//! // Or from a string
-//! let mut rng_from_str = Parrot::new_from_str("hello world");
-//!
-//! // Generate a number between 0 and 99
+//! let mut rng = Parrot::new_from_str("hello world");
 //! let x = rng.gen_range(0, 100);
+//! let roll = rng.gen_in_range(1..=20);
+//! let item = rng.choose(&["sword", "shield", "potion"]).unwrap();
 //!
-//! println!("Random number: {}", x);
-//! ```
-//!
-//! ## Quick Start: Perlin Noise
-//!
-//! ```rust
-//! use parrot::prelude::*;
-//!
-//! // Create a Perlin noise generator from a seed
 //! let noise = Perlin::new(123);
-//!
-//! // Or from a string
-//! let noise_from_str = Perlin::new_from_string("a-stable-seed");
-//!
-//! // Get a noise value at a 2D coordinate
-//! let value = noise.noise2d(0.5, 0.2);
-//!
-//! println!("Noise value: {}", value);
+//! let height = noise.noise2d_octaves(0.5, 0.2, 4, 2.0, 0.5);
 //! ```
 
+pub mod distributions;
 pub mod hash;
+pub(crate) mod math;
 pub mod parrot;
 pub mod perlin;
 pub mod prelude;
+pub mod range;
+pub mod sequence;
 
 #[cfg(feature = "bevy-support")]
 pub mod bevy_ext;
 
 pub use parrot::Parrot;
 pub use parrot::ParrotRng;
-pub use parrot::RandomRange;
 pub use perlin::Perlin;
+pub use range::{RandomRange, SampleRange};
+pub use sequence::Weight;
 
 #[cfg(feature = "bevy-support")]
 pub use bevy_ext::ParrotBevyExt;

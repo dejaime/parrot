@@ -72,6 +72,32 @@ jobs:
       - name: Build for thumbv7em-none-eabi (rand-support)
         run: cargo build --target thumbv7em-none-eabi --features rand-support
 
+      # The sqrt dispatch has per-architecture paths; compile each one.
+      - name: Add aarch64 and wasm32 targets
+        run: rustup target add aarch64-unknown-none wasm32-unknown-unknown
+
+      - name: Build for aarch64-unknown-none
+        run: cargo build --target aarch64-unknown-none
+
+      - name: Build for wasm32-unknown-unknown
+        run: cargo build --target wasm32-unknown-unknown
+
+      - name: Build for wasm32-unknown-unknown (simd128)
+        run: cargo build --target wasm32-unknown-unknown
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
+
+  msrv:
+    name: MSRV (1.86)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Rust 1.86
+        run: rustup toolchain install 1.86 --profile minimal && rustup default 1.86
+
+      - name: Test (rand-support, serde-support)
+        run: cargo test --features rand-support,serde-support
+
   lint:
     name: Lint & Fmt
     runs-on: ubuntu-latest

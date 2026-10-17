@@ -1,7 +1,5 @@
 use parrot::Perlin;
-use std::collections::hash_map::DefaultHasher;
 use std::env;
-use std::hash::{Hash, Hasher};
 
 fn main() {
     // 1. Parse Arguments
@@ -14,17 +12,14 @@ fn main() {
     let height: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(30);
 
     // 2. Resolve Seed (String -> u64)
-    // If it's a number ("12345"), use it. If it's text ("hello"), hash it.
-    let seed: u64 = match seed_input.parse() {
-        Ok(n) => n,
-        Err(_) => {
-            let mut hasher = DefaultHasher::new();
-            seed_input.hash(&mut hasher);
-            hasher.finish()
-        }
+    // If it's a number ("12345"), use it. If it's text ("hello"), hash it the
+    // same way `Perlin::new_from_str` does, so the map is stable across Rust
+    // versions and machines.
+    let perlin = match seed_input.parse() {
+        Ok(n) => Perlin::new(n),
+        Err(_) => Perlin::new_from_str(seed_input),
     };
-
-    let perlin = Perlin::new(seed);
+    let seed = perlin.seed();
     let scale = 0.15;
 
     println!("Parrot Perlin Noise Demo");

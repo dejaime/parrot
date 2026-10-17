@@ -153,3 +153,63 @@ fn test_parrot_as_component() {
     assert_eq!(app.world().get::<Npc>(a).unwrap().moves, expected_a);
     assert_eq!(app.world().get::<Npc>(b).unwrap().moves, expected_b);
 }
+
+// The Bevy helpers must be thin wrappers over the portable core samplers, so
+// their determinism guarantee is exactly the core one.
+#[test]
+fn test_bevy_helpers_wrap_core_samplers() {
+    let mut bevy = Parrot::new(2024);
+    let mut core = Parrot::new(2024);
+    for _ in 0..200 {
+        let [x, y, z, w] = core.gen_unit_quat();
+        assert_eq!(bevy.gen_quat(), Quat::from_xyzw(x, y, z, w));
+        let [x, y] = core.gen_unit_vec2();
+        assert_eq!(*bevy.gen_dir2(), Vec2::new(x, y));
+        let [x, y, z] = core.gen_unit_vec3();
+        assert_eq!(*bevy.gen_dir3(), Vec3::new(x, y, z));
+        let [x, y] = core.gen_in_unit_circle();
+        assert_eq!(bevy.gen_point_in_circle(2.5), Vec2::new(x * 2.5, y * 2.5));
+        let [x, y, z] = core.gen_in_unit_sphere();
+        assert_eq!(
+            bevy.gen_point_in_sphere(4.0),
+            Vec3::new(x * 4.0, y * 4.0, z * 4.0)
+        );
+    }
+    assert_eq!(bevy, core);
+}
+
+#[test]
+fn test_bevy_color_ranges_accept_fixed_channels() {
+    let mut rng = Parrot::new(3);
+    let c = rng.gen_color_hsla(
+        Vec2::new(200.0, 200.0),
+        Vec2::new(0.5, 0.5),
+        Vec2::new(0.0, 1.0),
+        1.0,
+    );
+    let Color::Hsla(h) = c else {
+        panic!("expected Hsla")
+    };
+    assert_eq!(h.hue, 200.0);
+    assert_eq!(h.saturation, 0.5);
+    let _ = rng.gen_color_oklcha(
+        Vec2::new(0.5, 0.5),
+        Vec2::new(0.1, 0.1),
+        Vec2::new(0.0, 360.0),
+        1.0,
+    );
+    let _ = rng.gen_color_srgb();
+}
+
+#[test]
+fn test_bevy_inclusive_vector_ranges() {
+    let mut rng = Parrot::new(4);
+    for _ in 0..100 {
+        let v: IVec2 = rng.gen_range_inclusive(IVec2::new(-1, -1), IVec2::new(1, 1));
+        assert!((-1..=1).contains(&v.x) && (-1..=1).contains(&v.y));
+        let v: UVec3 = rng.gen_in_range(UVec3::ZERO..=UVec3::ONE);
+        assert!(v.max_element() <= 1);
+        let v: Vec2 = rng.gen_in_range(Vec2::ZERO..Vec2::ONE);
+        assert!(v.x < 1.0 && v.y < 1.0);
+    }
+}

@@ -5,14 +5,14 @@ use parrot::Parrot;
 fn test_golden_values() {
     let mut rng = Parrot::new(42);
 
-    // Validated on 2024-12-19 using examples/run_rng.rs
+    // Regenerated for the 0.11.0 seeding (SplitMix64) and Lemire ranges.
     let v1: u64 = rng.gen_range(0, 100);
     let v2: u64 = rng.gen_range(0, 100);
     let v3: u64 = rng.gen_range(0, 100);
 
-    assert_eq!(v1, 52, "First random value for seed 42 changed!");
-    assert_eq!(v2, 80, "Second random value for seed 42 changed!");
-    assert_eq!(v3, 11, "Third random value for seed 42 changed!");
+    assert_eq!(v1, 41, "First random value for seed 42 changed!");
+    assert_eq!(v2, 23, "Second random value for seed 42 changed!");
+    assert_eq!(v3, 24, "Third random value for seed 42 changed!");
 }
 
 // 2. THE AVALANCHE TEST
@@ -151,21 +151,31 @@ fn test_all_types_golden_master() {
     let r_i16 = rng.gen_range(-30000i16, 30000i16);
     let r_i32 = rng.gen_range(-1_000_000i32, 1_000_000i32);
     let r_i64 = rng.gen_range(-1_000_000_000i64, 1_000_000_000i64);
+    let r_usize = rng.gen_range(0usize, 1000);
+    let r_isize = rng.gen_range(-500isize, 500);
+
+    // Floats
+    let r_f32 = rng.gen_range(0.0f32, 1.0);
+    let r_f64 = rng.gen_range(-1.0f64, 1.0);
 
     // 4. THE ASSERTIONS
-    assert_eq!(val_u64, 6_015_211_170_407_401_693);
-    assert_eq!(val_u32, 1_217_301_087);
-    assert_eq!(val_f64, 0.14723110273312523);
-    assert_eq!(val_i64, 466_446_975_417_854_016);
-    assert_eq!(val_i32, 370_039_161);
-    assert_eq!(r_u8, 115);
-    assert_eq!(r_u16, 49_597);
-    assert_eq!(r_u32, 542_147);
-    assert_eq!(r_u64, 270_835_505);
-    assert_eq!(r_i8, -57);
-    assert_eq!(r_i16, 14_089);
-    assert_eq!(r_i32, -293_073);
-    assert_eq!(r_i64, -732_041_528);
+    assert_eq!(val_u64, 3_163_695_393_723_252_040);
+    assert_eq!(val_u32, 3_074_221_198);
+    assert_eq!(val_f64, 0.1958128923250364);
+    assert_eq!(val_i64, -3_841_170_050_374_810_069);
+    assert_eq!(val_i32, -304_265_919);
+    assert_eq!(r_u8, 47);
+    assert_eq!(r_u16, 1_586);
+    assert_eq!(r_u32, 247_075);
+    assert_eq!(r_u64, 807_404_321);
+    assert_eq!(r_i8, 70);
+    assert_eq!(r_i16, 24_131);
+    assert_eq!(r_i32, 652_787);
+    assert_eq!(r_i64, -892_073_551);
+    assert_eq!(r_usize, 283);
+    assert_eq!(r_isize, 486);
+    assert_eq!(r_f32, 0.91751194);
+    assert_eq!(r_f64, -0.8744602405689959);
 }
 
 #[test]
@@ -189,7 +199,7 @@ fn test_long_sequence_integrity() {
         hash = hash.wrapping_add(0x9E3779B97F4A7C15); // Golden Ratio constant
     }
 
-    let expected_hash = 15370814124256169305;
+    let expected_hash = 9268894970923694152;
     assert_eq!(
         hash, expected_hash,
         "Long-sequence checksum mismatch! The RNG algorithm has changed."
@@ -204,13 +214,13 @@ fn test_parrot_rng_alias() {
     let mut rng: ParrotRng = ParrotRng::new(42);
 
     // 2. Verify behavior matches Parrot (Golden Value check)
-    // First value for seed 42 in range [0, 100) is 52.
-    assert_eq!(rng.gen_range(0u64, 100u64), 52);
+    // First value for seed 42 in range [0, 100) is 41.
+    assert_eq!(rng.gen_range(0u64, 100u64), 41);
 
     // 3. Verify Type Identity
     // Since it's a type alias, we should be able to assign it to a variable of type Parrot
     let mut rng_base: Parrot = rng;
-    assert_eq!(rng_base.gen_range(0u64, 100u64), 80);
+    assert_eq!(rng_base.gen_range(0u64, 100u64), 23);
 }
 
 // 8. UNBIASED RANGES
@@ -284,8 +294,8 @@ fn test_gen_bool_accepts_the_endpoints() {
 }
 
 // 10. GOLDEN MASTER FOR THE REJECTION PATH
-// A rejection first fires around draw 2,576 for a 1e6 u32 range, so these run
-// 10,000 draws to cross many of them.
+// Lemire's method rejects with probability (2^32 mod range) / 2^32, so these
+// run 10,000 draws to cross many rejections.
 #[test]
 fn test_bounded_generation_golden_checksums() {
     fn checksum(draws: usize, mut next: impl FnMut() -> u64) -> u64 {
@@ -301,15 +311,15 @@ fn test_bounded_generation_golden_checksums() {
     let mut rng = Parrot::new(42);
     assert_eq!(
         checksum(10_000, || rng.gen_range(0u32, 1_000_000u32) as u64),
-        10_225_985_657_181_591_153,
+        7_736_234_450_501_746_429,
         "gen_range(0u32, 1e6) sequence changed"
     );
 
-    // Range above 2^31: ~30% of draws are rejected.
+    // Range above 2^31: a third of draws are rejected.
     let mut rng = Parrot::new(42);
     assert_eq!(
         checksum(10_000, || rng.gen_range(0u32, 3_000_000_000u32) as u64),
-        12_457_952_078_745_978_574,
+        5_802_253_601_102_776_681,
         "gen_range(0u32, 3e9) sequence changed"
     );
 
@@ -318,7 +328,7 @@ fn test_bounded_generation_golden_checksums() {
     assert_eq!(
         checksum(10_000, || rng.gen_range(-30_000i16, 30_000i16) as u16
             as u64),
-        5_266_651_960_903_790_964,
+        9_119_403_735_467_487_046,
         "gen_range(-30000i16, 30000i16) sequence changed"
     );
 }

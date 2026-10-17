@@ -4,6 +4,8 @@ pub use crate::Parrot;
 pub use crate::ParrotRng;
 pub use crate::Perlin;
 pub use crate::RandomRange;
+pub use crate::SampleRange;
+pub use crate::Weight;
 pub use crate::hash::hash;
 
 #[cfg(feature = "bevy-support")]

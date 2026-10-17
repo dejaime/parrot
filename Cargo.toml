@@ -1,14 +1,15 @@
 [package]
 name = "parrot-rng"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
+rust-version = "1.86"
 
 description = "A lightweight, strictly deterministic procedural generation library for Rust"
 authors = ["Dejaime de Oliveira <contact@dejai.me>"]
 license = "MIT OR Apache-2.0 OR GPL-3.0-only OR LGPL-3.0-only"
 
 repository = "https://github.com/dejaime/parrot"
-documentation = "https://docs.rs/crate/parrot-rng/latest"
+documentation = "https://docs.rs/parrot-rng"
 readme = "README.md"
 
 
@@ -23,11 +24,12 @@ path = "src/lib.rs"
 
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]
+features = ["rand-support", "serde-support", "bevy-support"]
 
+# Applies to this crate's own examples and benches only (dependents use their own
+# profile). Kept at full optimisation so the README numbers reflect real builds.
 [profile.release]
 lto = true
-opt-level = "z"
-panic = "abort"
 
 [features]
 default = []

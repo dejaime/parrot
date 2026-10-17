@@ -3,15 +3,15 @@ use parrot::Perlin;
 // 5. NOISE REPEATABILITY
 #[test]
 fn test_noise_repeatability() {
-    let noise1 = Perlin::new_from_string("test-seed");
-    let noise2 = Perlin::new_from_string("test-seed");
+    let noise1 = Perlin::new_from_str("test-seed");
+    let noise2 = Perlin::new_from_str("test-seed");
     assert_eq!(noise1.noise2d(10.5, 20.1), noise2.noise2d(10.5, 20.1));
 }
 
 #[test]
 fn test_noise_string_seeds() {
     // Perlin Noise String Seed
-    let noise_str = Perlin::new_from_string("parrot");
+    let noise_str = Perlin::new_from_str("parrot");
     let noise_val = noise_str.noise2d(1.0, 2.0);
     assert_eq!(
         noise_str.noise2d(1.0, 2.0),
@@ -22,7 +22,7 @@ fn test_noise_string_seeds() {
 
 #[test]
 fn test_noise_wrapping() {
-    let noise = Perlin::new_from_string("wrapping-seed");
+    let noise = Perlin::new_from_str("wrapping-seed");
 
     let wrap_x = 10;
     let wrap_y = 10;
@@ -74,8 +74,8 @@ fn test_noise_wrapping() {
 // 6. 3D NOISE
 #[test]
 fn test_noise3d_repeatability() {
-    let noise1 = Perlin::new_from_string("test-seed");
-    let noise2 = Perlin::new_from_string("test-seed");
+    let noise1 = Perlin::new_from_str("test-seed");
+    let noise2 = Perlin::new_from_str("test-seed");
     assert_eq!(
         noise1.noise3d(10.5, 20.1, -4.7),
         noise2.noise3d(10.5, 20.1, -4.7)
@@ -131,7 +131,7 @@ fn test_noise3d_range_and_spread() {
 fn test_noise3d_is_continuous() {
     // Neighbouring samples must not jump: a discontinuity in the field is a
     // cliff in whatever terrain is generated from it.
-    let noise = Perlin::new_from_string("continuity");
+    let noise = Perlin::new_from_str("continuity");
     for i in 0..5_000 {
         let t = i as f64 * 0.037;
         let (x, y, z) = (t, t * 0.61, t * -0.29);
@@ -261,18 +261,167 @@ fn test_seed_is_readable_without_consuming() {
     assert_eq!(u64::from(noise), 9876);
 }
 
-// Golden values for the 0.10.0 gradient set.
+// Golden values for the 0.11.0 seeding, gradient set and 3D normalisation.
 #[test]
 fn test_noise2d_golden_values() {
     let noise = Perlin::new(42);
-    assert_eq!(noise.noise2d(0.25, 0.25), -0.18886218471763205);
-    assert_eq!(noise.noise2d(10.5, -3.2), 0.1964977687159555);
-    assert_eq!(noise.noise2d(123.456, 78.9), 0.39261756797408737);
+    assert_eq!(noise.noise2d(0.25, 0.25), 0.24911070368236937);
+    assert_eq!(noise.noise2d(10.5, -3.2), 0.2627524189008823);
+    assert_eq!(noise.noise2d(123.456, 78.9), 0.00568210367986649);
 }
 
 #[test]
 fn test_noise3d_golden_values() {
     let noise = Perlin::new(42);
-    assert_eq!(noise.noise3d(0.25, 0.25, 0.25), 0.2931245304644108);
-    assert_eq!(noise.noise3d(10.5, -3.2, 0.7), -0.18581500800000006);
+    assert_eq!(noise.noise3d(0.25, 0.25, 0.25), -0.4016499999264622);
+    assert_eq!(noise.noise3d(10.5, -3.2, 0.7), 0.16415973300236436);
+}
+
+#[test]
+fn test_noise1d_golden_and_properties() {
+    let noise = Perlin::new(42);
+    assert_eq!(noise.noise1d(0.25), -0.29296875);
+    assert_eq!(noise.noise1d(12.75), -0.603515625);
+
+    for x in -5..5 {
+        assert_eq!(
+            noise.noise1d(x as f64),
+            0.0,
+            "noise1d is zero on the lattice"
+        );
+    }
+    let (mut min, mut max) = (f64::MAX, f64::MIN);
+    for i in 0..100_000 {
+        let v = noise.noise1d(i as f64 * 0.0173);
+        assert!((-1.0..=1.0).contains(&v));
+        min = min.min(v);
+        max = max.max(v);
+    }
+    assert!(min < -0.9 && max > 0.9, "noise1d only spanned {min}..{max}");
+    assert_eq!(
+        noise.noise1d(3.25),
+        noise.noise1d(3.25 + 256.0),
+        "period 256"
+    );
+}
+
+#[test]
+fn test_noise3d_wrapped_tiles() {
+    let noise = Perlin::new_from_str("tiling-3d");
+    let v = noise.noise3d_wrapped(1.5, 2.5, 3.5, 8, 16, 4);
+    assert_eq!(v, noise.noise3d_wrapped(9.5, 2.5, 3.5, 8, 16, 4));
+    assert_eq!(v, noise.noise3d_wrapped(1.5, 18.5, 3.5, 8, 16, 4));
+    assert_eq!(v, noise.noise3d_wrapped(1.5, 2.5, -0.5, 8, 16, 4));
+    assert_eq!(v, noise.noise3d_wrapped(-6.5, -13.5, 7.5, 8, 16, 4));
+    assert_ne!(noise.noise3d(1.5, 2.5, 3.5), noise.noise3d(9.5, 2.5, 3.5));
+    assert_eq!(
+        noise.noise3d(300.7, -45.3, 2.2),
+        noise.noise3d_wrapped(300.7, -45.3, 2.2, 256, 256, 256)
+    );
+    assert_eq!(
+        Perlin::new(42).noise3d_wrapped(10.5, -3.2, 0.7, 16, 16, 4),
+        -0.048535654003161774
+    );
+}
+
+#[test]
+#[should_panic(expected = "wrap_z must be in the range 1..=256")]
+fn test_noise3d_wrapped_rejects_zero_period() {
+    Perlin::new(1).noise3d_wrapped(0.5, 0.5, 0.5, 8, 8, 0);
+}
+
+#[test]
+fn test_octaves() {
+    let noise = Perlin::new(42);
+    assert_eq!(
+        noise.noise2d_octaves(10.5, -3.2, 4, 2.0, 0.5),
+        0.1987306369251092
+    );
+    assert_eq!(
+        noise.noise3d_octaves(10.5, -3.2, 0.7, 4, 2.0, 0.5),
+        0.139573970765644
+    );
+    // One octave is plain noise.
+    assert_eq!(
+        noise.noise2d_octaves(3.3, 4.4, 1, 2.0, 0.5),
+        noise.noise2d(3.3, 4.4)
+    );
+    assert_eq!(
+        noise.noise3d_octaves(3.3, 4.4, 5.5, 1, 2.0, 0.5),
+        noise.noise3d(3.3, 4.4, 5.5)
+    );
+    // Stays bounded for any parameters.
+    for i in 0..20_000 {
+        let t = i as f64 * 0.013;
+        let a = noise.noise2d_octaves(t, t * 0.7, 8, 2.3, 0.9);
+        let b = noise.noise3d_octaves(t, t * 0.7, -t, 6, 1.9, 0.6);
+        assert!((-1.0..=1.0).contains(&a) && (-1.0..=1.0).contains(&b));
+    }
+}
+
+#[test]
+#[should_panic(expected = "octaves must be at least 1")]
+fn test_octaves_rejects_zero() {
+    Perlin::new(1).noise2d_octaves(0.5, 0.5, 0, 2.0, 0.5);
+}
+
+// The 0.10.0 overshoots: 2D by one ulp at an all-inward cell centre, 3D by
+// ~0.3% near one. Both are now inside the contract; sweep cell centres and a
+// neighbourhood of the worst-known 3D point for every seed below.
+#[test]
+fn test_noise_never_exceeds_unit_range() {
+    for seed in 0..16u64 {
+        let noise = Perlin::new(seed);
+        for cx in 0..256 {
+            for cy in 0..256 {
+                let v = noise.noise2d(cx as f64 + 0.5, cy as f64 + 0.5);
+                assert!(v.abs() <= 1.0, "seed {seed}: noise2d({cx}.5, {cy}.5) = {v}");
+            }
+        }
+        for cx in 0..32 {
+            for cy in 0..32 {
+                for cz in 0..32 {
+                    for (dx, dz) in [(0.5, 0.5), (0.48, 0.48), (0.355, 0.5)] {
+                        let (x, y, z) = (cx as f64 + dx, cy as f64 + 0.5, cz as f64 + dz);
+                        let v = noise.noise3d(x, y, z);
+                        assert!(v.abs() <= 1.0, "seed {seed}: noise3d({x}, {y}, {z}) = {v}");
+                    }
+                }
+            }
+        }
+    }
+    // The exact coordinates found to overshoot in 0.10.0.
+    assert!(Perlin::new(0).noise2d(4.5, 208.5).abs() <= 1.0);
+    assert!(Perlin::new(0).noise3d(25.48, 23.5, 12.48).abs() <= 1.0);
+}
+
+#[test]
+fn test_noise2d_reaches_the_full_range() {
+    // A cell whose four corners all point inward hits exactly 1.0 at its centre.
+    let mut hit_top = false;
+    let mut hit_bottom = false;
+    for seed in 0..64u64 {
+        let noise = Perlin::new(seed);
+        for cx in 0..256 {
+            for cy in 0..256 {
+                let v = noise.noise2d(cx as f64 + 0.5, cy as f64 + 0.5);
+                hit_top |= v == 1.0;
+                hit_bottom |= v == -1.0;
+            }
+        }
+    }
+    assert!(
+        hit_top && hit_bottom,
+        "the 2D field no longer spans [-1, 1]"
+    );
+}
+
+#[test]
+fn test_perlin_equality_and_debug() {
+    let a = Perlin::new(5);
+    assert_eq!(a, Perlin::new(5));
+    assert_eq!(a, a.clone());
+    assert_ne!(a, Perlin::new(6));
+    assert_eq!(format!("{a:?}"), "Perlin { seed: 5 }");
+    assert_eq!(Perlin::new_from_str("x"), Perlin::new_from_str("x"));
 }
